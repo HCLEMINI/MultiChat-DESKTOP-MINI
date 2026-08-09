@@ -1,0 +1,21 @@
+MultiChat-Lite
+Copyright 2026 HCLEMINI
+
+This product is a modified fork of max-doo/MultiChat-desk,
+which is licensed under the Apache License, Version 2.0.
+
+Original project: https://github.com/max-doo/MultiChat-desk
+Original author:  max-doo
+
+Pursuant to Apache-2.0 §4(b), this NOTICE states that the original source
+files have been significantly modified (feature trimming, proxy support,
+removal of summary / image-generation / deep-research / CLI / toolbar etc.,
+and addition of the AgentMore page). See README.md for the full list of changes.
+
+The original LICENSE file is retained unmodified in this repository.
+
+---
+
+原项目 max-doo/MultiChat-desk 依据 Apache License 2.0 授权。
+本仓库在保留原 LICENSE 的前提下，对源代码进行了功能裁剪与定制
+（详见 README.md 的"本 session 对项目的全部调整"）。
