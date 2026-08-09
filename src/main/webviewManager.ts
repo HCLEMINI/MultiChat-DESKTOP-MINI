@@ -3,11 +3,9 @@
  * 负责主窗口创建、Webview 注入脚本、上下文菜单以及新窗口管理
  */
 
-import { app, screen, session, BrowserWindow, shell, nativeImage, Tray, Menu } from 'electron'
+import { app, session, BrowserWindow, shell, nativeImage } from 'electron'
 import { join } from 'path'
-import { accessSync } from 'fs'
 import { is } from '@electron-toolkit/utils'
-import { startSummaryPromptsWatcher } from './summaryPrompts'
 
 // ============ 状态管理 ============
 
@@ -17,10 +15,6 @@ const registeredWebContentsSet = new WeakSet<Electron.WebContents>()
 
 // 主窗口引用
 let mainWindow: BrowserWindow | null = null
-let quickWindow: BrowserWindow | null = null
-export function getQuickWindow(): BrowserWindow | null { return quickWindow }
-let diagnosticsWindow: BrowserWindow | null = null
-export function getDiagnosticsWindow(): BrowserWindow | null { return diagnosticsWindow }
 
 export function showAndFocusWindow(win: BrowserWindow | null): void {
     if (!win || win.isDestroyed()) return
@@ -43,14 +37,6 @@ export function showAndFocusWindow(win: BrowserWindow | null): void {
 }
 
 const browserWindows = new Set<BrowserWindow>()
-
-let tray: Tray | null = null
-export function getTray(): Tray | null { return tray }
-let selectionToolbarMenuItem: Electron.MenuItem | null = null
-
-export function syncSelectionToolbarMenuState(enabled: boolean): void {
-    if (selectionToolbarMenuItem) selectionToolbarMenuItem.checked = enabled
-}
 
 let isQuitting = false
 export function setQuitting(v: boolean): void { isQuitting = v }
@@ -143,62 +129,6 @@ function getWindowIcon(): string | Electron.NativeImage {
         return createWin32IconFromPng(pngPath)
     }
     return pngPath
-}
-
-function getTrayIconPath(): string {
-    const file = process.platform === 'darwin' ? 'tray-iconTemplate.png' : 'tray-icon.png'
-    const candidate = join(app.getAppPath(), 'assets', file)
-    try { accessSync(candidate); return candidate } catch { return getIconPngPath() }
-}
-
-export function createTray(
-    getSelectionToolbarEnabled: () => boolean,
-    setSelectionToolbarEnabled: (enabled: boolean) => { success: boolean; error?: string }
-): void {
-    if (tray) return
-    const iconPath = getTrayIconPath()
-    const image = nativeImage.createFromPath(iconPath)
-    tray = new Tray(image)
-    if (process.platform === 'darwin') tray.setTemplateImage(true)
-    tray.setToolTip('MultiChat')
-
-    const contextMenu = Menu.buildFromTemplate([
-        { label: '显示主界面', click: () => { showAndFocusWindow(mainWindow); getQuickWindow()?.hide() } },
-        { label: '召唤快捷弹窗', click: () => {
-            const qw = getQuickWindow()
-            if (!qw) return
-            showAndFocusWindow(qw)
-        } },
-        {
-            id: 'selection-toolbar-toggle',
-            label: '快捷工具条',
-            type: 'checkbox',
-            checked: getSelectionToolbarEnabled(),
-            click: (menuItem) => {
-                const result = setSelectionToolbarEnabled(!getSelectionToolbarEnabled())
-                menuItem.checked = getSelectionToolbarEnabled()
-                if (!result.success && result.error) {
-                    console.warn(`[Tray] Failed to update selection toolbar: ${result.error}`)
-                }
-            }
-        },
-        { type: 'separator' },
-        { label: '退出', click: () => { setQuitting(true); app.quit() } }
-    ])
-    selectionToolbarMenuItem = contextMenu.getMenuItemById('selection-toolbar-toggle') ?? null
-    tray.setContextMenu(contextMenu)
-
-    tray.on('click', () => {
-        if (!mainWindow) return
-        if (mainWindow.isVisible()) mainWindow.hide()
-        else { showAndFocusWindow(mainWindow); getQuickWindow()?.hide() }
-    })
-}
-
-export function destroyTray(): void {
-    tray?.destroy()
-    tray = null
-    selectionToolbarMenuItem = null
 }
 
 // ============ Browser Window 管理 ============
@@ -387,20 +317,13 @@ export function createWindow(): void {
         }
     })
 
-    // 监听 Summary Prompts 文件变更
-    startSummaryPromptsWatcher(mainWindow)
-
     mainWindow.on('ready-to-show', () => {
         console.log('[Main] ready-to-show fired')
         mainWindow?.show()
     })
 
-    mainWindow.on('close', (e) => {
-        if (!isQuitting) {
-            e.preventDefault()
-            mainWindow?.hide()
-        }
-    })
+    // 精简版已移除托盘与全局快捷键：关闭主窗口即退出应用，避免窗口隐藏后无法唤起。
+    // isQuitting 标志仍由 before-quit 设置，保留以便后续扩展区分"用户关闭"与"系统退出"。
 
     // 主窗口 hide/show 事件广播给渲染层（片段 B'，决策 R4）：
     // 渲染层在窗口隐藏后对显示中的模型启动 15min 休眠倒计时，重新显示时立即唤醒。
@@ -687,110 +610,6 @@ export function registerWebviewHandlers(webContents: Electron.WebContents): void
     })
 }
 
-// ============ 快捷弹窗创建 ============
-
-export function createQuickWindow(): void {
-    if (quickWindow) return
-    quickWindow = new BrowserWindow({
-        width: 800,
-        height: 600,
-        minWidth: 320,
-        minHeight: 550,
-        show: false,
-        frame: false,
-        alwaysOnTop: false,
-        skipTaskbar: false,
-        backgroundColor: '#ffffff',
-        icon: getWindowIcon(),
-        webPreferences: {
-            preload: join(__dirname, '../preload/index.js'),
-            sandbox: false,
-            contextIsolation: true,
-            nodeIntegration: false,
-            webviewTag: true,
-            partition: 'persist:shared'
-        }
-    })
-
-    // 失焦隐藏已被禁用（用户要求不要自动隐藏，只能手动关闭）
-    // let blurHideTimeout: ReturnType<typeof setTimeout> | null = null
-
-    // quickWindow.on('blur', () => {
-    //     blurHideTimeout = setTimeout(() => {
-    //         // 检查焦点是否仍在本 app 的任意 webContents（含 webview 子进程）
-    //         const allWindows = BrowserWindow.getAllWindows()
-    //         const anyFocused = allWindows.some(w => w.isFocused() || w.webContents.isFocused())
-    //         if (!anyFocused && quickWindow && !quickWindow.isDestroyed()) {
-    //             quickWindow.hide()
-    //         }
-    //     }, 150)
-    // })
-
-    // quickWindow.on('focus', () => {
-    //     if (blurHideTimeout) { clearTimeout(blurHideTimeout); blurHideTimeout = null }
-    // })
-
-    quickWindow.on('close', (e) => {
-        if (!isQuitting) { e.preventDefault(); quickWindow?.hide() }
-    })
-
-    quickWindow.on('closed', () => { quickWindow = null })
-
-    // 为快捷窗口内的 Webview 注册相同的链接拦截与脚本注入处理器
-    quickWindow.webContents.on('did-attach-webview', (_event, webContents) => {
-        console.log('[Main] quickWindow did-attach-webview 触发, wcId:', webContents.id)
-        registerWebviewHandlers(webContents)
-    })
-
-    const hash = 'quick'
-    if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-        void quickWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/#${hash}`)
-    } else {
-        void quickWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash })
-    }
-}
-
-export function openDiagnosticsWindow(): void {
-    // 生产构建禁止打开诊断窗口：渲染层入口已剔除，主进程再加一道运行时守卫
-    if (!is.dev) return
-    if (diagnosticsWindow && !diagnosticsWindow.isDestroyed()) {
-        if (diagnosticsWindow.isMinimized()) diagnosticsWindow.restore()
-        diagnosticsWindow.show()
-        diagnosticsWindow.focus()
-        return
-    }
-    diagnosticsWindow = new BrowserWindow({
-        width: 900,
-        height: 700,
-        minWidth: 480,
-        minHeight: 400,
-        show: false,
-        frame: false,
-        alwaysOnTop: true,
-        skipTaskbar: false,
-        backgroundColor: '#ffffff',
-        icon: getWindowIcon(),
-        webPreferences: {
-            preload: join(__dirname, '../preload/index.js'),
-            sandbox: false,
-            contextIsolation: true,
-            nodeIntegration: false,
-            webviewTag: false,
-            partition: 'persist:shared'
-        }
-    })
-    diagnosticsWindow.on('closed', () => { diagnosticsWindow = null })
-    const hash = 'diagnostics'
-    if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-        void diagnosticsWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/#${hash}`)
-    } else {
-        void diagnosticsWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash })
-    }
-    diagnosticsWindow.once('ready-to-show', () => {
-        diagnosticsWindow?.show()
-    })
-}
-
 // ============ 上下文菜单 ============
 
 function setupContextMenu(wc: Electron.WebContents): void {
@@ -820,153 +639,3 @@ function setupContextMenu(wc: Electron.WebContents): void {
     })
 }
 
-// ============ 悬浮工具条窗口 ============
-
-let toolbarWindow: BrowserWindow | null = null
-export function getToolbarWindow(): BrowserWindow | null { return toolbarWindow }
-
-// 最近一次触发工具条的选中文本缓存。按钮点击时由 toolbar:trigger-action 读取，
-// 全程不发 Ctrl+C。hideToolbarWindow 时清空（避免残留旧选区被后续动作误用）。
-let cachedSelectionText = ''
-export function setCachedSelectionText(text: string): void { cachedSelectionText = text }
-export function getCachedSelectionText(): string { return cachedSelectionText }
-
-export function destroyToolbarWindow(): void {
-    const windowToDestroy = toolbarWindow
-    toolbarWindow = null
-    cachedSelectionText = ''
-    if (!windowToDestroy || windowToDestroy.isDestroyed()) return
-    try {
-        windowToDestroy.destroy()
-    } catch (error) {
-        console.warn(`[Toolbar] Failed to destroy toolbar window: ${String(error)}`)
-    }
-}
-
-export function createToolbarWindow(): void {
-    if (toolbarWindow && !toolbarWindow.isDestroyed()) return
-    toolbarWindow = null
-
-    const createdToolbarWindow = new BrowserWindow({
-        width: 360,
-        height: 40,
-        frame: false,
-        transparent: true,
-        alwaysOnTop: true,
-        skipTaskbar: true,
-        resizable: false,
-        minimizable: false,
-        maximizable: false,
-        // 通过 showInactive() 控制弹出时不夺焦；窗口本身必须可聚焦，
-        // 否则 Windows 下首次 hide/show 后可能无法再次完成鼠标点击序列。
-        focusable: true,
-        show: false,
-        backgroundColor: '#00000000',
-        icon: getWindowIcon(),
-        webPreferences: {
-            preload: join(__dirname, '../preload/index.js'),
-            sandbox: false,
-            contextIsolation: true,
-            nodeIntegration: false,
-            backgroundThrottling: false
-        }
-    })
-    toolbarWindow = createdToolbarWindow
-
-    createdToolbarWindow.on('closed', () => {
-        if (toolbarWindow === createdToolbarWindow) toolbarWindow = null
-    })
-
-    const discardBrokenToolbarWindow = (reason: string): void => {
-        if (toolbarWindow !== createdToolbarWindow) return
-        console.warn(`[Toolbar] Renderer unavailable (${reason}); recreating on next trigger`)
-        toolbarWindow = null
-        if (!createdToolbarWindow.isDestroyed()) createdToolbarWindow.destroy()
-    }
-
-    createdToolbarWindow.webContents.on('render-process-gone', () => {
-        discardBrokenToolbarWindow('render-process-gone')
-    })
-    createdToolbarWindow.webContents.on('crashed', () => {
-        discardBrokenToolbarWindow('crashed')
-    })
-    createdToolbarWindow.webContents.on('unresponsive', () => {
-        discardBrokenToolbarWindow('unresponsive')
-    })
-    createdToolbarWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
-        if (isMainFrame) discardBrokenToolbarWindow(`${errorCode}: ${errorDescription}`)
-    })
-
-    const hash = 'toolbar'
-    if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-        void createdToolbarWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/#${hash}`).catch((error: unknown) => {
-            discardBrokenToolbarWindow(`loadURL: ${String(error)}`)
-        })
-    } else {
-        void createdToolbarWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash }).catch((error: unknown) => {
-            discardBrokenToolbarWindow(`loadFile: ${String(error)}`)
-        })
-    }
-}
-
-export function showToolbarAt(physX: number, physY: number): void {
-    if (!toolbarWindow || toolbarWindow.isDestroyed() || toolbarWindow.webContents.isDestroyed()) {
-        toolbarWindow = null
-        createToolbarWindow()
-    }
-    if (!toolbarWindow) return
-
-    // 定位与边界适配统一使用 Electron screen 逻辑坐标系，消除高DPI错位风险
-    const display = screen.getDisplayNearestPoint({ x: physX, y: physY })
-    const scale = display.scaleFactor || 1
-
-    const logicalX = physX / scale
-    const logicalY = physY / scale
-
-    const width = 360
-    const height = 40
-
-    let targetX = logicalX - width / 2
-    let targetY = logicalY - height - 12 // 在鼠标上方 12 逻辑像素弹出
-
-    const { x, y, width: dispW } = display.bounds
-    if (targetY < y) {
-        targetY = logicalY + 20 // 顶部溢出时翻转到下方
-    }
-    targetX = Math.max(x, Math.min(targetX, x + dispW - width))
-
-    try {
-        toolbarWindow.setBounds({
-            x: Math.round(targetX),
-            y: Math.round(targetY),
-            width,
-            height
-        })
-
-        toolbarWindow.showInactive() // ⚠️ 必须 showInactive()，不夺焦
-    } catch (error) {
-        console.warn(`[Toolbar] Failed to show toolbar window; recreating: ${String(error)}`)
-        destroyToolbarWindow()
-    }
-}
-
-export function hideToolbarWindow(): void {
-    if (toolbarWindow && toolbarWindow.isVisible()) {
-        toolbarWindow.hide()
-    }
-    cachedSelectionText = ''
-}
-
-export function isPointInToolbar(physX: number, physY: number): boolean {
-    if (!toolbarWindow || !toolbarWindow.isVisible()) return false
-    const bounds = toolbarWindow.getBounds()
-    const display = screen.getDisplayNearestPoint({ x: physX, y: physY })
-    const scale = display.scaleFactor || 1
-
-    const left = bounds.x * scale - 10
-    const right = (bounds.x + bounds.width) * scale + 10
-    const top = bounds.y * scale - 10
-    const bottom = (bounds.y + bounds.height) * scale + 10
-
-    return physX >= left && physX <= right && physY >= top && physY <= bottom
-}

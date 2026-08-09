@@ -1,7 +1,5 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../store/appStore'
-import { useUpdateReminder } from '../hooks/useUpdateState'
-import SettingsDrawer from './SettingsDrawer'
 
 interface LayoutProps {
   children: ReactNode
@@ -18,8 +16,7 @@ function Layout({ children }: LayoutProps): JSX.Element {
   const [menuItems, setMenuItems] = useState<Array<{ key: string; label: string; icon?: string; action: () => void }>>([])
   const [isWindowMaximized, setIsWindowMaximized] = useState(false)
 
-  const { displayMode, setDisplayMode, resetPaneRatios, isSettingsOpen, setSettingsOpen, setHistoryOpen, setHistoryInitialTab, productMode, setProductMode, currentPage, apiConfig, setApiConfig, isNewSession, textInserted, activeModels, debateState } = useAppStore()
-  const { hasUpdate } = useUpdateReminder()
+  const { displayMode, setDisplayMode, resetPaneRatios, isNewSession, textInserted, activeModels } = useAppStore()
   const isFallbackDraggingRef = useRef(false)
   const dragFrameRef = useRef<number | null>(null)
   const dragMovePendingRef = useRef(false)
@@ -94,13 +91,6 @@ function Layout({ children }: LayoutProps): JSX.Element {
     window.addEventListener('resize', updateMaximizedState)
     return () => window.removeEventListener('resize', updateMaximizedState)
   }, [])
-
-  const summarySource: 'api' | 'webview' = apiConfig?.summarySource ?? 'webview'
-  const setSummarySource = (next: 'api' | 'webview') => {
-    if (apiConfig) {
-      setApiConfig({ ...apiConfig, summarySource: next })
-    }
-  }
 
   const isEditableEl = (el: HTMLElement | null): boolean => {
     if (!el) return false
@@ -189,7 +179,6 @@ function Layout({ children }: LayoutProps): JSX.Element {
       const selectionText = window.getSelection()?.toString() || ''
       const editable = isEditableEl(target)
       const linkEl = target.closest('a') as HTMLAnchorElement | null
-      const imgEl = target.closest('img') as HTMLImageElement | null
       const items: Array<{ key: string; label: string; icon?: string; action: () => void }> = []
       if (selectionText || editable) {
         // 直接传入 target 和 selectionText，避免闭包问题
@@ -198,9 +187,6 @@ function Layout({ children }: LayoutProps): JSX.Element {
       }
       if (linkEl?.href) {
         items.push({ key: 'copy_link', label: '复制链接', icon: 'link', action: () => { navigator.clipboard.writeText(linkEl.href) } })
-      }
-      if (imgEl?.src) {
-        items.push({ key: 'save_image', label: '图片另存为...', icon: 'download', action: () => { window.api?.saveImageFromURL?.(imgEl.src) } })
       }
       if (!items.length) {
         setMenuVisible(false)
@@ -349,135 +335,46 @@ function Layout({ children }: LayoutProps): JSX.Element {
           window.api.maximizeWindow()
         }}
       >
-        <div className="relative z-10 flex items-center gap-3 select-none drag-region h-full">
-          <div className="flex items-center gap-3 drag-region">
-            {/* 模式选择分段控件 */}
-            <div
-              className={`flex items-center p-0.5 bg-gray-200/60 dark:bg-gray-700/60 rounded-lg text-xs gap-0.5 no-drag ${currentPage === 'summary' || debateState.phase === 'running' || debateState.phase === 'paused' ? 'opacity-50 pointer-events-none' : ''}`}
-            >
-              {[
-                { key: 'multi_ai', label: '多AI', title: '默认模式：多个平台展示不同AI' },
-                { key: 'task_assignment', label: '任务分配', title: '支持多个窗口选择同一个AI分配不同任务' },
-                { key: 'debate', label: '辩论', title: '辩论模式：支持2个AI交互对抗' }
-              ].map(item => (
-                <button
-                  key={item.key}
-                  type="button"
-                  title={item.title}
-                  onClick={() => {
-                    setProductMode(item.key as any)
-                    if (item.key === 'debate') {
-                      setDisplayMode('two')
-                      resetPaneRatios()
-                    }
-                  }}
-                  className={`px-2.5 py-1 rounded-md font-medium transition-all duration-200 ${
-                    productMode === item.key 
-                      ? 'bg-white dark:bg-gray-800 text-primary shadow-xs' 
-                      : 'text-text-secondary hover:text-text-primary hover:bg-white/30'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="flex items-center gap-1 no-drag">
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="relative h-7 px-2 flex items-center justify-center gap-1 text-text-secondary hover:text-primary hover:bg-white/60 rounded-lg transition-all duration-200"
-              title="设置"
-            >
-              <span className="material-symbols-outlined text-base">settings</span>
-              <span className="text-xs font-normal">设置</span>
-              {hasUpdate && <span className="absolute right-0.5 top-0.5 w-1.5 h-1.5 rounded-full bg-red-500 ring-2 ring-white/80" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                // 总结页打开历史时自动定位到"总结历史" Tab
-                setHistoryInitialTab(currentPage === 'summary' ? 'summary' : 'conversation')
-                setHistoryOpen(true)
-              }}
-              className="h-7 px-2 flex items-center justify-center gap-1 text-text-secondary hover:text-primary hover:bg-white/60 rounded-lg transition-all duration-200"
-              title="历史记录"
-            >
-              <span className="material-symbols-outlined text-base">history</span>
-              <span className="text-xs font-normal">历史</span>
-            </button>
-          </div>
-        </div>
+        <div className="relative z-10 flex items-center gap-3 select-none drag-region h-full" />
 
-        {/* 居中的窗口布局或总结模式控件 */}
+        {/* 居中的窗口布局控件 */}
         <div className="relative z-10 flex justify-center drag-region h-full items-center">
-          {currentPage === 'main' ? (
-            <div 
-              className={`flex items-center p-[2px] gap-[2px] glass-panel shadow-soft rounded-full transition-opacity no-drag ${
-                productMode === 'debate' ? 'opacity-40 pointer-events-none' : ''
-              }`}
-              title={productMode === 'debate' ? '辩论模式固定为双窗口' : '切换窗口数量'}
-            >
-              {['one', 'two', 'three', 'four'].map(mode => {
-                const isSessionActive = !isNewSession || textInserted
-                let isDisabled = false
-                if (isSessionActive && activeModels.length > 0) {
-                  const modeCount = mode === 'one' ? 1 : mode === 'two' ? 2 : mode === 'three' ? 3 : 4
-                  if (modeCount > activeModels.length) {
-                    isDisabled = true
-                  }
+          <div
+            className="flex items-center p-[2px] gap-[2px] glass-panel shadow-soft rounded-full transition-opacity no-drag"
+            title="切换窗口数量"
+          >
+            {['one', 'two', 'three', 'four'].map(mode => {
+              const isSessionActive = !isNewSession || textInserted
+              let isDisabled = false
+              if (isSessionActive && activeModels.length > 0) {
+                const modeCount = mode === 'one' ? 1 : mode === 'two' ? 2 : mode === 'three' ? 3 : 4
+                if (modeCount > activeModels.length) {
+                  isDisabled = true
                 }
-                return (
-                <button
-                  key={mode}
-                  type="button"
-                  disabled={isDisabled}
-                  title={isDisabled ? `当前会话锁定了 ${activeModels.length} 个模型，无法增加窗口` : ''}
-                  onClick={() => {
-                    setDisplayMode(mode as any)
-                    resetPaneRatios()
-                  }}
-                  className={`w-8 h-[22px] flex flex-col items-center justify-center rounded-full transition-all duration-200 border ${displayMode === mode
-                      ? 'bg-blue-50/80 text-primary border-blue-200 shadow-sm'
-                      : isDisabled ? 'opacity-30 cursor-not-allowed border-transparent text-text-secondary' : 'border-transparent text-text-secondary hover:text-primary hover:bg-white/50'
-                    }`}
-                >
-                  <div className={`w-[18px] h-2.5 border-[1.5px] border-current rounded-[2px] ${mode === 'four' ? 'grid grid-cols-2 grid-rows-2' : mode === 'two' ? 'flex' : mode === 'three' ? 'flex' : ''}`}>
-                    {mode === 'two' && <><div className="flex-1 border-r-[1.5px] border-current" /><div className="flex-1" /></>}
-                    {mode === 'three' && <><div className="flex-1 border-r-[1.5px] border-current" /><div className="flex-1 border-r-[1.5px] border-current" /><div className="flex-1" /></>}
-                    {mode === 'four' && <><div className="border-r-[1.5px] border-b-[1.5px] border-current" /><div className="border-b-[1.5px] border-current" /><div className="border-r-[1.5px] border-current" /><div /></>}
-                  </div>
-                </button>
-              )})}
-            </div>
-          ) : currentPage === 'summary' ? (
-            <div 
-              className="flex items-center p-[2px] gap-[2px] glass-panel shadow-soft rounded-full text-xs transition-opacity no-drag"
-            >
+              }
+              return (
               <button
+                key={mode}
                 type="button"
-                onClick={() => setSummarySource('api')}
-                className={`px-3 h-[22px] flex items-center justify-center rounded-full font-medium transition-all duration-200 border ${
-                  summarySource === 'api' 
-                    ? 'bg-blue-50/80 text-primary border-blue-200 shadow-sm' 
-                    : 'border-transparent text-text-secondary hover:text-primary hover:bg-white/50'
-                }`}
+                disabled={isDisabled}
+                title={isDisabled ? `当前会话锁定了 ${activeModels.length} 个模型，无法增加窗口` : ''}
+                onClick={() => {
+                  setDisplayMode(mode as any)
+                  resetPaneRatios()
+                }}
+                className={`w-8 h-[22px] flex flex-col items-center justify-center rounded-full transition-all duration-200 border ${displayMode === mode
+                    ? 'bg-blue-50/80 text-primary border-blue-200 shadow-sm'
+                    : isDisabled ? 'opacity-30 cursor-not-allowed border-transparent text-text-secondary' : 'border-transparent text-text-secondary hover:text-primary hover:bg-white/50'
+                  }`}
               >
-                API
+                <div className={`w-[18px] h-2.5 border-[1.5px] border-current rounded-[2px] ${mode === 'four' ? 'grid grid-cols-2 grid-rows-2' : mode === 'two' ? 'flex' : mode === 'three' ? 'flex' : ''}`}>
+                  {mode === 'two' && <><div className="flex-1 border-r-[1.5px] border-current" /><div className="flex-1" /></>}
+                  {mode === 'three' && <><div className="flex-1 border-r-[1.5px] border-current" /><div className="flex-1 border-r-[1.5px] border-current" /><div className="flex-1" /></>}
+                  {mode === 'four' && <><div className="border-r-[1.5px] border-b-[1.5px] border-current" /><div className="border-b-[1.5px] border-current" /><div className="border-r-[1.5px] border-current" /><div /></>}
+                </div>
               </button>
-              <button
-                type="button"
-                onClick={() => setSummarySource('webview')}
-                className={`px-3 h-[22px] flex items-center justify-center rounded-full font-medium transition-all duration-200 border ${
-                  summarySource === 'webview' 
-                    ? 'bg-blue-50/80 text-primary border-blue-200 shadow-sm' 
-                    : 'border-transparent text-text-secondary hover:text-primary hover:bg-white/50'
-                }`}
-              >
-                Webview
-              </button>
-            </div>
-          ) : null}
+            )})}
+          </div>
         </div>
         
         {window.api.platform === 'win32' ? (
@@ -520,7 +417,6 @@ function Layout({ children }: LayoutProps): JSX.Element {
         {children}
       </main>
       {menu}
-      <SettingsDrawer isOpen={isSettingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   )
 }

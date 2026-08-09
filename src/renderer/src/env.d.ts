@@ -16,32 +16,6 @@ interface GetFileInfoResult {
   error?: string
 }
 
-interface SummaryPromptFileItem {
-  id: string
-  name: string
-  description?: string
-  prompt: string
-  isDefault?: boolean
-  schemaVersion?: number
-}
-
-type UpdateStatus = 'idle' | 'checking' | 'ready' | 'error'
-
-interface UpdateResult {
-  hasUpdate: boolean
-  currentVersion: string
-  latestVersion: string
-  releaseUrl: string
-}
-
-interface UpdateState {
-  status: UpdateStatus
-  result?: UpdateResult
-  lastAttemptAt?: number
-  lastSuccessAt?: number
-  error?: string
-}
-
 declare global {
   interface Window {
     electron: ElectronAPI
@@ -51,14 +25,13 @@ declare global {
       maximizeWindow: () => void
       closeWindow: () => void
       setWindowAlwaysOnTop: (pinned: boolean) => Promise<{ success: boolean; data?: boolean; error?: string }>
-      startWindowDrag: (point: { screenX: number; screenY: number }) => Promise<{ success: boolean; error?: string }>
-      moveWindowDrag: (point: { screenX: number; screenY: number }) => void
-      endWindowDrag: () => void
       selectFile: () => Promise<string | null>
       selectDirectory: () => Promise<string | null>
       getFileInfo: (filePath: string) => Promise<GetFileInfoResult>
       readClipboardText: () => Promise<string>
       readClipboardHTML: () => Promise<string>
+      readClipboardImage: () => Promise<GetFileInfoResult>
+      cleanupPasteTemp: (filePath: string) => Promise<{ success: boolean; error?: string }>
       createTempUploadFile: (params: { fileName: string; mimeType?: string; data: ArrayBuffer }) => Promise<GetFileInfoResult>
       cleanupUploadTemp: (filePath: string) => Promise<{ success: boolean; error?: string }>
       sendMouseClick: (webContentsId: number, x: number, y: number) => Promise<{ success: boolean; error?: string }>
@@ -67,55 +40,14 @@ declare global {
       storeGet: (key: string) => Promise<unknown>
       storeSet: (key: string, value: unknown) => Promise<void>
       storeDelete: (key: string) => Promise<void>
-      summaryPromptsBootstrap: (prompts: SummaryPromptFileItem[]) => Promise<void>
-      summaryPromptsList: () => Promise<SummaryPromptFileItem[]>
-      summaryPromptsWrite: (prompt: SummaryPromptFileItem) => Promise<void>
-      summaryPromptsDelete: (id: string) => Promise<void>
-      summaryPromptsOpenFolder: () => Promise<void>
-      onSummaryPromptsChanged: (callback: () => void) => () => void
-      generateSummary: (params: {
-        apiKey: string
-        baseUrl?: string
-        model: string
-        systemPrompt: string
-        userContent: string
-        modelOutputs?: Array<{ name: string; content: string }>
-        userRequirement?: string
-        messages?: Array<{ role: 'user' | 'assistant'; content: string }>
-        temperature?: number
-        topP?: number
-        maxTokens?: number
-        includeReasoning?: boolean
-      }, onChunk?: (chunk: string, isReasoning?: boolean) => void) => Promise<{ success: boolean; data?: string; reasoningContent?: string; error?: string; aborted?: boolean }>
-      abortSummary: () => Promise<{ success: boolean; error?: string }>
-      fetchModels: (params: {
-        apiKey: string
-        baseUrl: string
-      }) => Promise<{ success: boolean; data?: Array<{ id: string; object?: string;[key: string]: unknown }>; error?: string }>
-      validateApi: (params: {
-        apiKey: string
-        baseUrl: string
-      }) => Promise<{ success: boolean; error?: string }>
-      exportReport: (params: {
-        content: string
-        fileName: string
-        directory?: string
-      }) => Promise<{ success: boolean; filePath?: string; error?: string }>
+      openPath: (path: string) => Promise<{ success: boolean; error?: string }>
       openBrowserWindow: (url: string) => Promise<void>
-      updateGetState: () => Promise<{ success: boolean; data?: UpdateState; error?: string }>
-      updateCheck: () => Promise<{ success: boolean; data?: UpdateState; error?: string }>
-      onUpdateStateChange: (callback: (state: UpdateState) => void) => () => void
-      saveImageFromURL: (url: string) => Promise<{ success: boolean; filePath?: string; error?: string }>
-      downloadAllImages: (payload: {
-        items: Array<{ modelId: string; wcId: number | null; images: Array<{ src: string; mime?: string }> }>
-      }) => Promise<{ success: boolean; data?: { perModel: Array<{ modelId: string; saved: number; failed: number; errors: string[] }> }; error?: string }>
-      diagnosticsOpenWindow: () => Promise<{ success: boolean; error?: string }>
-      diagnosticsProbe: (modelId: string, type: 'message' | 'research' | 'pick', options?: { ancestorDepth?: number; childDepth?: number }) => Promise<{ success: boolean; data?: unknown; error?: string }>
-      diagnosticsRunResearch: (modelId: string) => Promise<{ success: boolean; data?: { success: boolean; error?: string }; error?: string }>
-      onDiagnosticsProbeRequest: (cb: (payload: { reqId: string; modelId: string; type: 'message' | 'research' | 'pick'; options?: { ancestorDepth?: number; childDepth?: number } }) => void) => () => void
-      diagnosticsProbeResponse: (reqId: string, result: unknown) => void
-      onDiagnosticsRunResearchRequest: (cb: (payload: { reqId: string; modelId: string }) => void) => () => void
-      diagnosticsRunResearchResponse: (reqId: string, result: { success: boolean; error?: string }) => void
+      getAppVersion: () => Promise<{ success: boolean; data?: string; error?: string }>
+      onGeminiAccountSwitched: (callback: (url: string) => void) => () => void
+      onWindowVisibility: (callback: (visible: boolean) => void) => () => void
+      windowDragStart: () => void
+      windowDragMove: () => void
+      windowDragEnd: () => void
     }
   }
 }

@@ -1,21 +1,12 @@
 
-
-import { app, BrowserWindow, globalShortcut, nativeTheme, powerMonitor } from 'electron'
+import { app, BrowserWindow, nativeTheme, session } from 'electron'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { join } from 'path'
 import { readdir, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import Store from 'electron-store'
-import { initSummaryPrompts } from './summaryPrompts'
 import { registerIpcHandlers } from './ipcHandlers'
-import { initShortcutManager } from './shortcutManager'
-import { createWindow, getMainWindow, openBrowserWindowInternal, setQuitting, createTray, destroyTray, createQuickWindow, createToolbarWindow, hideToolbarWindow } from './webviewManager'
-import { startInputHook, stopInputHook } from './inputHookManager'
-import { sessionManager } from './services/SessionManager'
-import { automationService } from './services/AutomationService'
-import { startDaemonServer, stopDaemonServer } from './daemon/ipcServer'
-import { initUpdateChecker } from './updater/checker'
-import { getSelectionToolbarEnabled, setSelectionToolbarEnabled } from './selectionToolbarManager'
+import { createWindow, getMainWindow, openBrowserWindowInternal, setQuitting } from './webviewManager'
 
 // 仅 Windows 需要该 GPU 后端修复；macOS 使用系统原生图形栈，不能套用 Windows 开关。
 if (process.platform === 'win32') {
@@ -68,7 +59,7 @@ async function cleanupTempUploadDirs(): Promise<void> {
     const tempRoot = tmpdir()
     const entries = await readdir(tempRoot, { withFileTypes: true })
 
-    // 1) multichat-uploads-* 与 multichat-paste-* 目录
+    // multichat-uploads-* 与 multichat-paste-* 目录（文件上传 / 粘贴图片临时区）
     const multichatDirs = entries
       .filter(e => e.isDirectory() && (e.name.startsWith('multichat-uploads-') || e.name.startsWith('multichat-paste-')))
       .map(e => join(tempRoot, e.name))
@@ -79,20 +70,6 @@ async function cleanupTempUploadDirs(): Promise<void> {
         console.log('[Main] 清理临时目录:', dir)
       } catch (e) {
         console.warn('[Main] 清理临时目录失败:', dir, e)
-      }
-    }
-
-    // 2) 残留的 multichat-copy-*.vbs 文件（shortcutManager VBS，AV 锁定/崩溃残留）
-    const multichatVbs = entries
-      .filter(e => e.isFile() && e.name.startsWith('multichat-copy-') && e.name.endsWith('.vbs'))
-      .map(e => join(tempRoot, e.name))
-
-    for (const file of multichatVbs) {
-      try {
-        await rm(file, { force: true })
-        console.log('[Main] 清理残留 VBS:', file)
-      } catch (e) {
-        console.warn('[Main] 清理 VBS 失败:', file, e)
       }
     }
   } catch (e) {
@@ -126,19 +103,11 @@ if (!gotTheLock) {
   console.log('[Main] 数据目录:', dataPath)
   console.log('[Main] 运行模式:', isPortableMode() ? '🎒 便携版' : '💿 安装版')
 
-  // 初始化数据目录（含旧 agent-prompts → summary-prompts 目录迁移）
-  initSummaryPrompts(dataPath)
-
   // 初始化 electron-store
   const store = new Store({
     name: is.dev ? 'config-dev' : 'config',
     cwd: dataPath
   })
-
-  // 首次创建配置时默认打开划词工具条；已经显式保存过开关状态时保持用户选择。
-  if (!store.has('selectionToolbarEnabled')) {
-    store.set('selectionToolbarEnabled', true)
-  }
 
   // ============ 应用生命周期 ============
 
@@ -147,9 +116,23 @@ if (!gotTheLock) {
   // 2. 禁用 QUIC (HTTP/3) 协议，避免在 Clash Verge/TUN 虚拟网卡模式下 UDP 443 转发丢包导致页面假死空白
   app.commandLine.appendSwitch('disable-quic')
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     // 强制所有 Webview 和原生控件使用浅色模式，与应用 UI 保持一致
     nativeTheme.themeSource = 'light'
+
+    // ============ 代理 ============
+    // 默认走本地代理 127.0.0.1:7899（Clash Verge 等）。覆盖所有 webview（persist:shared）与默认会话。
+    // 修改/关闭：编辑 %APPDATA%\multichat\config.json 的 "proxy" 键（置空或 "direct" 即直连）。
+    const proxy = (store.get('proxy') as string | undefined) ?? '127.0.0.1:7899'
+    const proxyTrim = (proxy || '').trim()
+    const proxyConfig: Electron.ProxyConfig = (proxyTrim && proxyTrim.toLowerCase() !== 'direct')
+      ? { proxyRules: proxyTrim }
+      : { mode: 'direct' }
+    console.log('[Main] 代理:', proxyTrim && proxyTrim.toLowerCase() !== 'direct' ? proxyTrim : 'direct（直连）')
+    await Promise.all([
+      session.fromPartition('persist:shared').setProxy(proxyConfig),
+      session.defaultSession.setProxy(proxyConfig)
+    ])
 
     // 清理遗留的临时文件
     void cleanupTempUploadDirs()
@@ -168,61 +151,6 @@ if (!gotTheLock) {
 
     // 创建主窗口
     createWindow()
-    createQuickWindow()
-    createTray(
-      () => getSelectionToolbarEnabled(store),
-      (enabled) => setSelectionToolbarEnabled(store, enabled)
-    )
-
-    // 启动低频更新检查：服务内部会延迟执行，并复用 24 小时缓存
-    initUpdateChecker(store, getMainWindow)
-
-    // 初始化全局快捷键管理
-    initShortcutManager(store)
-
-    // 初始化后台会话管理与自动化内核
-    sessionManager.init()
-    automationService.init(store)
-
-    // 启动本地 CLI 守护服务
-    startDaemonServer()
-
-    let lastSelectionToolbarRestartAt = 0
-    const stopSelectionToolbarForLifecycle = (reason: string): void => {
-      if (store.get('selectionToolbarEnabled', false) !== true) return
-      console.warn(`[InputHook] Stopping selection toolbar for ${reason}`)
-      stopInputHook()
-      hideToolbarWindow()
-    }
-    const restartSelectionToolbarForLifecycle = (reason: string): void => {
-      if (store.get('selectionToolbarEnabled', false) !== true) return
-      const now = Date.now()
-      if (now - lastSelectionToolbarRestartAt < 1000) return
-      lastSelectionToolbarRestartAt = now
-      console.warn(`[InputHook] Restarting selection toolbar after ${reason}`)
-      stopInputHook()
-      hideToolbarWindow()
-      if (!startInputHook()) {
-        console.warn(`[InputHook] Lifecycle restart after ${reason} failed; automatic retry scheduled`)
-      }
-    }
-
-    // Windows 的低层输入 Hook 和 UIA helper 可能在系统锁屏、解锁、睡眠恢复后
-    // 保留旧状态。生命周期恢复时只重建原生监听链路；工具条渲染窗口保持不动，
-    // 避免重建 BrowserWindow 后按钮失去交互能力。
-    powerMonitor.on('suspend', () => stopSelectionToolbarForLifecycle('system suspend'))
-    powerMonitor.on('resume', () => restartSelectionToolbarForLifecycle('system resume'))
-    powerMonitor.on('lock-screen', () => stopSelectionToolbarForLifecycle('lock screen'))
-    powerMonitor.on('unlock-screen', () => restartSelectionToolbarForLifecycle('screen unlock'))
-
-    // 启动全局输入钩子（划词悬浮工具条）
-    if (store.get('selectionToolbarEnabled', false) === true) {
-      // 预建隐藏工具条窗口，避免首次触发时现场建窗的瞬时激活抖动（挤掉 Word 迷你工具条等）
-      createToolbarWindow()
-      if (!startInputHook()) {
-        console.warn('[InputHook] Initial start failed; automatic retry scheduled')
-      }
-    }
 
     app.on('activate', function () {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -231,16 +159,12 @@ if (!gotTheLock) {
 
   app.on('before-quit', () => {
     setQuitting(true)
-    stopDaemonServer()
-    stopInputHook()
-    sessionManager.destroyAllSessions()
-    globalShortcut.unregisterAll()
-    destroyTray()
   })
 
-  // 所有窗口关闭时不再直接退出应用（让应用保留在系统托盘/后台运行）
+  // 精简版无托盘/全局快捷键：所有窗口关闭即退出应用（mac 除外，遵循平台惯例）
   app.on('window-all-closed', () => {
-    // 不注销全局快捷键，以便在后台或托盘模式下随时唤醒
+    if (process.platform !== 'darwin') {
+      app.quit()
+    }
   })
 }
-

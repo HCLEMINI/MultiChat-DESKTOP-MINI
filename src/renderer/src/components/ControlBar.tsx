@@ -1,49 +1,5 @@
 import { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle, type DragEvent } from 'react'
-import { useAppStore, DEEP_RESEARCH_UNSUPPORTED_ERROR } from '../store/appStore'
-import TaskModePanel from './modes/TaskModePanel'
-import DebateModePanel from './modes/DebateModePanel'
-
-/** 辩论轮次 stepper：input + 减号 + 加号；非 idle 置灰禁用但不消失 */
-function DebateRoundStepper(): JSX.Element {
-  const totalRounds = useAppStore((s) => s.debateTotalRounds)
-  const setDebateTotalRounds = useAppStore((s) => s.setDebateTotalRounds)
-  const phase = useAppStore((s) => s.debateState.phase)
-  const disabled = phase !== 'idle'
-  return (
-    <div className={`flex flex-col items-center justify-center gap-2 text-xs font-medium ${disabled ? 'opacity-45 pointer-events-none' : 'text-text-secondary hover:text-primary'}`}>
-      <div className="flex items-center gap-1.5">
-        <button
-          onClick={() => setDebateTotalRounds(totalRounds - 1)}
-          disabled={disabled}
-          className="w-7 h-7 rounded-full glass-panel shadow-soft flex items-center justify-center border border-transparent hover:border-blue-200 disabled:cursor-not-allowed"
-        >
-          <span className="material-symbols-outlined text-base">remove</span>
-        </button>
-        <input
-          type="number"
-          min={1}
-          max={10}
-          value={totalRounds}
-          disabled={disabled}
-          onChange={(e) => setDebateTotalRounds(parseInt(e.target.value, 10) || 1)}
-          className="w-12 text-center bg-transparent border-0 focus:ring-0 focus:outline-none text-text-primary font-bold disabled:cursor-not-allowed"
-        />
-        <button
-          onClick={() => setDebateTotalRounds(totalRounds + 1)}
-          disabled={disabled}
-          className="w-7 h-7 rounded-full glass-panel shadow-soft flex items-center justify-center border border-transparent hover:border-blue-200 disabled:cursor-not-allowed"
-        >
-          <span className="material-symbols-outlined text-base">add</span>
-        </button>
-      </div>
-      <span>辩论轮次</span>
-    </div>
-  )
-}
-
-interface ControlBarProps {
-  onGenerateReport: () => void
-}
+import { useAppStore } from '../store/appStore'
 
 // 暴露给父组件的方法
 export interface ControlBarRef {
@@ -54,13 +10,11 @@ export interface ControlBarRef {
 
 /**
  * 底部控制栏组件
- * 包含新对话、输入框和生成报告等按钮
+ * 包含新对话、输入框等按钮
  */
-const ControlBar = forwardRef<ControlBarRef, ControlBarProps>(
-  function ControlBar({ onGenerateReport }, ref) {
+const ControlBar = forwardRef<ControlBarRef, Record<string, never>>(
+  function ControlBar(_props, ref) {
     const [message, setMessage] = useState('')
-    const [isActivatingResearch, setIsActivatingResearch] = useState(false)
-    const [isCancellingResearch, setIsCancellingResearch] = useState(false)
     const [notification, setNotification] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null)
     const [isFileDragOver, setIsFileDragOver] = useState(false)
     const dragCounterRef = useRef(0)
@@ -71,26 +25,17 @@ const ControlBar = forwardRef<ControlBarRef, ControlBarProps>(
     // 用于追踪输入法状态（必须在 handleKeyDown 之前定义）
     const isComposingRef = useRef(false)
 
-    const productMode = useAppStore((s) => s.productMode)
-    const debateState = useAppStore((s) => s.debateState)
     const {
       sendMessageToAll,
       insertTextToAll,
       clearInputToAll,
       uploadFileToAll,
-      enableDeepResearchForAll,
-      disableDeepResearchForAll,
       isSending,
       lastSendResults,
       models,
       textInserted,
       setTextInserted,
       isUploading,
-      isDeepResearch,
-      setDeepResearch,
-      isImageGeneration,
-      setImageGeneration,
-      triggerNativeDownloads,
       webviewRefs
     } = useAppStore()
 
@@ -120,12 +65,6 @@ const ControlBar = forwardRef<ControlBarRef, ControlBarProps>(
         }, autoHide)
       }
     }
-
-    // 切换产品模式时立即清除残留通知（如辩论结束 toast 泄漏到 multi_ai）。
-    // 仅依赖 productMode：clearNotification 每次渲染重建，不应入 deps，否则每次渲染都清通知。
-    useEffect(() => {
-      clearNotification()
-    }, [productMode])
 
     const hasFileInDragEvent = (event: DragEvent): boolean => {
       const types = Array.from(event.dataTransfer?.types || [])
@@ -328,10 +267,7 @@ const ControlBar = forwardRef<ControlBarRef, ControlBarProps>(
     const handleSend = useCallback(async (): Promise<void> => {
       if (!message.trim() || isSending) return
 
-      let messageToSend = message.trim()
-      if (isImageGeneration) {
-        messageToSend = `请严格按照以下要求生成一张或多张高质量图片：\n\n${messageToSend}`
-      }
+      const messageToSend = message.trim()
 
       // 第一步：如果文字还未输入到 webview，先输入
       if (!textInserted) {
@@ -357,48 +293,7 @@ const ControlBar = forwardRef<ControlBarRef, ControlBarProps>(
 
       await sendMessageToAll(messageToSend)
       textareaRef.current?.focus()
-    }, [message, isSending, textInserted, isImageGeneration, insertTextToAll, sendMessageToAll, setMessage, setTextInserted, showNotification])
-
-    // 一键下载所有窗口生图
-    // 时序：dryRun 收集 wcId → 主进程 prepare（建 ctx + 弹目录）→ 真点击 → wait 等回执
-    // ctx 必须先于点击建立，否则 will-download 早于 ctx 触发会放行弹系统框
-    const handleDownloadAllImages = async () => {
-      try {
-        // 1. dryRun：只校验配置 + 拿 wcId，不点击
-        const readiness = await triggerNativeDownloads(true)
-        const items = readiness
-          .filter(r => r.clicked > 0 && r.wcId != null)
-          .map(r => ({ modelId: r.modelId, wcId: r.wcId as number, clicked: r.clicked }))
-        const noImageCount = readiness.length - items.length
-        if (items.length === 0) {
-          showNotification('info', '未检测到生图（或该平台不支持一键下载按钮）')
-          return
-        }
-        // 2. prepare：主进程弹目录 + 为每个 wcId 建 ctx（此刻起 will-download 会被拦截）
-        const prep = await window.api?.triggerNativeDownloads?.({ items })
-        if (!prep?.success) {
-          showNotification('error', prep?.error || '下载失败')
-          return
-        }
-        const wcIds = prep.data?.wcIds ?? []
-        // 3. 真点击：注入脚本点网页下载按钮（ctx 已就绪，will-download 命中标记位）
-        await triggerNativeDownloads(false)
-        // 4. wait：等所有 will-download done 回执
-        const res = await window.api?.waitNativeDownloads?.({ wcIds })
-        if (!res?.success) {
-          showNotification('error', res?.error || '下载失败')
-          return
-        }
-        const saved = (res.data?.perModel ?? []).reduce((s, p) => s + p.saved, 0)
-        const failed = (res.data?.perModel ?? []).reduce((s, p) => s + p.failed, 0)
-        showNotification(
-          saved && !failed ? 'success' : 'info',
-          `已下载 ${saved} 张${failed ? `，失败 ${failed} 张` : ''}${noImageCount ? `，${noImageCount} 个窗口未触发` : ''}`
-        )
-      } catch (error) {
-        showNotification('error', `下载异常: ${String(error)}`)
-      }
-    }
+    }, [message, isSending, textInserted, insertTextToAll, sendMessageToAll, setTextInserted, showNotification])
 
     // 监听全局键盘事件，支持在确认发送状态下使用 Enter 键发送
     useEffect(() => {
@@ -533,8 +428,6 @@ const ControlBar = forwardRef<ControlBarRef, ControlBarProps>(
       const { setNewSession } = useAppStore.getState()
       setMessage('')
       setTextInserted(false)
-      setDeepResearch(false) // 重置深度研究状态
-      setImageGeneration(false) // 重置 AI 生图状态
       setNewSession(true) // 显式标记开启新会话
       const uniqueRefs = Array.from(new Set(webviewRefs.values()))
       if (uniqueRefs.length === 0) {
@@ -567,164 +460,21 @@ const ControlBar = forwardRef<ControlBarRef, ControlBarProps>(
         <div className="relative flex items-center gap-6">
           {/* 左侧：功能按钮 */}
           <div className="flex items-center gap-6">
-            {productMode === 'debate' ? (
-              <DebateRoundStepper />
-            ) : (
-              <>
-                {/* AI 生图切换 */}
-                <button
-                  onClick={() => {
-                    if (isImageGeneration) {
-                      setImageGeneration(false)
-                      showNotification('info', '已关闭 AI 生图模式')
-                    } else {
-                      // 互斥逻辑：如果当前开启了深度研究，先关闭深度研究
-                      if (isDeepResearch) {
-                        setIsCancellingResearch(true)
-                        showNotification('info', '正在切换至 AI 生图模式（关闭深度研究）...')
-                        disableDeepResearchForAll().catch(error => console.error('自动关闭深度研究失败:', error)).finally(() => {
-                          setDeepResearch(false)
-                          setIsCancellingResearch(false)
-                        })
-                      }
-                      setImageGeneration(true)
-                      showNotification('success', '已启用 AI 生图模式（提示词自动增强）')
-                    }
-                  }}
-                  disabled={textInserted || isSending || isActivatingResearch || isCancellingResearch}
-                  className="flex flex-col items-center justify-center gap-2 text-xs font-medium text-text-secondary hover:text-primary group transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <span
-                    className={`flex items-center justify-center w-10 h-10 rounded-full border shadow-soft transition-all duration-200 ${isImageGeneration
-                      ? 'bg-blue-50/80 text-primary border-blue-200 scale-105 glass-panel'
-                      : 'glass-panel border-transparent group-hover:bg-blue-50/50 group-hover:text-primary group-hover:border-blue-200'
-                      }`}
-                  >
-                    <span className="material-symbols-outlined text-2xl">
-                      image
-                    </span>
-                  </span>
-                  <span className={isImageGeneration ? 'text-primary' : ''}>
-                    AI 生图
-                  </span>
-                </button>
-
-                {/* 深度研究切换 */}
-                <button
-                  onClick={async () => {
-                    if (isDeepResearch) {
-                      setIsCancellingResearch(true)
-                      showNotification('info', '正在关闭深度研究模式...')
-                      try {
-                        const results = await disableDeepResearchForAll()
-                        const actionableResults = results.filter(r => r.error !== DEEP_RESEARCH_UNSUPPORTED_ERROR)
-                        if (actionableResults.length === 0) {
-                          setDeepResearch(false)
-                          showNotification('info', '当前页面模型不支持深度研究，无需关闭')
-                          return
-                        }
-                        const successCount = results.filter(r => r.success).length
-                        if (successCount > 0) {
-                          setDeepResearch(false)
-                          showNotification('success', `已在 ${successCount} 个模型中关闭深度研究`)
-                        } else {
-                          // 关闭失败时，也将按钮状态置为 false，让用户可以重新点击
-                          setDeepResearch(false)
-                          showNotification('info', '未检测到取消按钮，已手动关闭')
-                        }
-                      } catch (error) {
-                        console.error('关闭深度研究失败:', error)
-                        // 发生错误时，也重置按钮状态，让用户可以重新尝试
-                        setDeepResearch(false)
-                        showNotification('error', '关闭深度研究模式时发生错误')
-                      } finally {
-                        setIsCancellingResearch(false)
-                      }
-                      return
-                    }
-
-                    // 互斥逻辑：如果当前开启了AI生图，直接关闭AI生图
-                    if (isImageGeneration) {
-                      setImageGeneration(false)
-                      showNotification('info', '正在切换至深度研究模式（已关闭 AI 生图）...')
-                    }
-
-                    // 如果当前是关闭状态，点击则开启
-                    // 1. 设置为"正在激活"状态，并禁用按钮防止重复点击
-                    setIsActivatingResearch(true)
-                    showNotification('info', '正在启用深度研究模式...')
-
-                    try {
-                      // 2. 尝试在各 webview 中激活
-                      const results = await enableDeepResearchForAll()
-                      const actionableResults = results.filter(r => r.error !== DEEP_RESEARCH_UNSUPPORTED_ERROR)
-                      if (actionableResults.length === 0) {
-                        setDeepResearch(false)
-                        showNotification('info', '当前页面模型不支持深度研究')
-                        return
-                      }
-                      const successCount = results.filter(r => r.success).length
-
-                      // 3. 只有当至少一个模型成功激活时，才将状态置为 true 并高亮按钮
-                      if (successCount > 0) {
-                        setDeepResearch(true)
-                        showNotification('success', `已在 ${successCount} 个模型中启用深度研究`)
-                      } else {
-                        // 如果全部失败，保持关闭状态
-                        setDeepResearch(false)
-                        showNotification('info', '未能自动开启深度研究，请手动操作')
-                      }
-                    } catch (error) {
-                      console.error('开启深度研究失败:', error)
-                      showNotification('error', '开启深度研究模式时发生错误')
-                      setDeepResearch(false)
-                    } finally {
-                      // 4. 恢复按钮可点击状态
-                      setIsActivatingResearch(false)
-                    }
-                  }}
-                  disabled={textInserted || isSending || isActivatingResearch || isCancellingResearch}
-                  className="flex flex-col items-center justify-center gap-2 text-xs font-medium text-text-secondary hover:text-primary group transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <span
-                    className={`flex items-center justify-center w-10 h-10 rounded-full border shadow-soft transition-all duration-200 ${isDeepResearch
-                      ? 'bg-blue-50/80 text-primary border-blue-200 scale-105 glass-panel'
-                      : isActivatingResearch
-                        ? 'glass-panel border-gray-200 animate-pulse text-text-primary'
-                        : 'glass-panel border-transparent group-hover:bg-blue-50/50 group-hover:text-primary group-hover:border-blue-200'
-                      }`}
-                  >
-                    <span className={`material-symbols-outlined text-2xl ${(isActivatingResearch || isCancellingResearch) ? 'animate-spin' : ''}`}>
-                      {(isActivatingResearch || isCancellingResearch) ? 'sync' : 'biotech'}
-                    </span>
-                  </span>
-                  <span className={isDeepResearch ? 'text-primary' : ''}>
-                    {isActivatingResearch ? '开启中...' : isCancellingResearch ? '关闭中...' : '深度研究'}
-                  </span>
-                </button>
-
-                {/* 新对话按钮 */}
-                <button
-                  onClick={handleNewChat}
-                  disabled={isNewChatLoading}
-                  className="flex flex-col items-center justify-center gap-2 text-xs font-medium text-text-secondary hover:text-primary group transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <span className="flex items-center justify-center w-10 h-10 glass-panel shadow-soft rounded-full group-hover:bg-blue-50/50 group-hover:text-primary border border-transparent group-hover:border-blue-200 transition-all duration-200">
-                    <span className={`material-symbols-outlined text-2xl ${isNewChatLoading ? 'animate-spin' : ''}`}>{isNewChatLoading ? 'sync' : 'add'}</span>
-                  </span>
-                  开启新对话
-                </button>
-              </>
-            )}
+            {/* 新对话按钮 */}
+            <button
+              onClick={handleNewChat}
+              disabled={isNewChatLoading}
+              className="flex flex-col items-center justify-center gap-2 text-xs font-medium text-text-secondary hover:text-primary group transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <span className="flex items-center justify-center w-10 h-10 glass-panel shadow-soft rounded-full group-hover:bg-blue-50/50 group-hover:text-primary border border-transparent group-hover:border-blue-200 transition-all duration-200">
+                <span className={`material-symbols-outlined text-2xl ${isNewChatLoading ? 'animate-spin' : ''}`}>{isNewChatLoading ? 'sync' : 'add'}</span>
+              </span>
+              开启新对话
+            </button>
           </div>
 
-          {/* 中间：输入框（按模式分流） */}
-          {productMode === 'task_assignment' ? (
-            <TaskModePanel showNotification={showNotification} />
-          ) : productMode === 'debate' ? (
-            <DebateModePanel showNotification={showNotification} />
-          ) : (
-            <div
+          {/* 中间：输入框 */}
+          <div
               className={`relative flex-grow flex gap-4 p-3 rounded-[24px] glass-panel-heavy shadow-float focus-within:border-gray-200 focus-within:ring-1 focus-within:ring-gray-200 ${isFileDragOver ? 'border-primary/70 ring-2 ring-primary/30 bg-blue-50/50' : ''
                 } ${message.trim() && !textInserted ? 'items-start' : 'items-center'}`}
               onDragEnter={(event) => {
@@ -846,38 +596,7 @@ const ControlBar = forwardRef<ControlBarRef, ControlBarProps>(
                   <span className="material-symbols-outlined">arrow_upward</span>
                 )}
               </button>
-            </div>
-          )}
-
-          {/* 右侧：生成总结 / 裁判评析按钮 */}
-          {(() => {
-            const debateDisabled = productMode === 'debate' && debateState.phase !== 'finished'
-            const summaryDisabled = debateDisabled
-            return (
-          <button
-            onClick={() => {
-              if (summaryDisabled) return
-              if (productMode === 'debate') {
-                if (debateState.phase !== 'finished') return
-                onGenerateReport()
-              } else if (isImageGeneration) {
-                handleDownloadAllImages()
-              } else {
-                onGenerateReport()
-              }
-            }}
-            disabled={summaryDisabled}
-            className={`flex-shrink-0 px-4 py-2 text-sm font-bold rounded-[24px] shadow-soft transition-opacity whitespace-nowrap flex items-center gap-2 ${
-              summaryDisabled
-                ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
-                : 'bg-primary text-white hover:opacity-90'
-            }`}
-          >
-            <span className="material-symbols-outlined text-xl">{productMode === 'debate' ? 'gavel' : isImageGeneration ? 'download' : 'auto_awesome'}</span>
-            {productMode === 'debate' ? '裁判评析' : isImageGeneration ? '一键下载' : '生成总结'}
-          </button>
-            )
-          })()}
+          </div>
         </div>
       </footer>
     )

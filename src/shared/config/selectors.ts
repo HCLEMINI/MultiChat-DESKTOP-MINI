@@ -65,7 +65,7 @@ export interface SelectorsConfig {
  * 如需调整请选择器配置，直接修改本文件后重启应用生效
  */
 export const defaultSelectors: SelectorsConfig = {
-  version: 18,
+  version: 19,
   lastUpdated: '2026-08-02',
   models: {
     chatgpt: {
@@ -626,6 +626,40 @@ export const defaultSelectors: SelectorsConfig = {
           { selector: ['button', '[role="button"]', 'div'], text: ['深度思考', 'Deep Thinking'], delay: 300 }
         ]
       }
+    },
+    // AgentMore（智谱 agent 平台，https://agentmore.chatglm.cn/partners/add）
+    // 复用智谱系组件库：多候选 textarea / contenteditable 输入框 + 提交/发送按钮 + 通用消息容器。
+    agentmore: {
+      textarea: [
+        'textarea[placeholder*="输入"]',
+        'textarea[placeholder*="提问"]',
+        'textarea[placeholder*="消息"]',
+        'textarea[placeholder*="请"]',
+        'div[contenteditable="true"][role="textbox"]',
+        'div[contenteditable="true"][data-placeholder]',
+        'div[contenteditable="true"]',
+        'textarea'
+      ],
+      sendButton: [
+        'button[type="submit"]',
+        'button[aria-label*="发送"]',
+        'button[aria-label*="Send"]',
+        'button[aria-label*="提交"]',
+        'button[aria-label*="确定"]',
+        'form button[type="submit"]',
+        '[role="button"][aria-label*="发送"]',
+        '[role="button"][aria-label*="Send"]'
+      ],
+      messageContainer: [
+        '[data-message-author-role="assistant"]',
+        '[data-role="assistant"]',
+        '.assistant .prose, .assistant .markdown, .assistant-message',
+        '.markdown-body',
+        '.prose',
+        '[class*="markdown"]',
+        '[class*="message"]'
+      ],
+      customCSS: ''
     }
   }
 }

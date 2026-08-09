@@ -1,8 +1,6 @@
 import { useRef, useEffect, useState, useImperativeHandle, forwardRef } from 'react'
-import TurndownService from 'turndown'
-import { gfm } from 'turndown-plugin-gfm'
 import { defaultSelectors } from '../config/selectors'
-import { useAppStore, DEEP_RESEARCH_SUPPORTED_MODEL_IDS, IMAGE_GENERATION_SUPPORTED_MODEL_IDS } from '../store/appStore'
+import { useAppStore } from '../store/appStore'
 import CustomDropdown, { type DropdownOption } from './CustomDropdown'
 import {
   generateSendMessageScript,
@@ -10,33 +8,11 @@ import {
   generateSendOnlyScript,
   generateClearInputScript,
   generateGetInputTextScript,
-  generateEnableDeepResearchScript,
-  generateDisableDeepResearchScript,
-  generateEnableImageGenerationScript,
-  generateDisableImageGenerationScript,
-  generateExtractImagesScript,
-  generateClickDownloadButtonsScript,
-  generateGetLatestResponseScript,
   type FileUploadData
 } from '../utils/webviewScripts'
-import { extractGeminiCanvasContent } from '../utils/geminiCanvasExtractor'
-import { extractQwenReportContent } from '../utils/qwenReportExtractor'
-import { buildProbeScript, parseProbeResult, type ProbeReport, buildResearchProbeScript, parseResearchProbeResult, type ResearchProbeReport, buildPickerScript, parseDomProbeResult, type DomProbeReport, type DomProbeOptions } from '../utils/selectorDiagnostics'
-import ModelOutputCard from './ModelOutputCard'
 
 /** 任务分配两段式发送：注入后等待 host 端延时，再点发送按钮（给千问 React 收敛窗口） */
 const TWO_PHASE_SEND_DELAY_MS = 1000
-
-
-// 创建 Turndown 实例用于 HTML 转 Markdown
-const turndownService = new TurndownService({
-  headingStyle: 'atx',
-  codeBlockStyle: 'fenced',
-  bulletListMarker: '-'
-})
-
-// 使用 GFM 插件支持表格、删除线、任务列表等
-turndownService.use(gfm)
 
 // ── Webview 初始加载诊断 ──────────────────────────────────────────
 // 仅覆盖 loadURL() 首次加载到 dom-ready 之间的生命周期
@@ -105,12 +81,6 @@ interface WebviewCardProps {
   headerActions?: React.ReactNode // 自定义头部操作区按钮
   onNewConversation?: () => void // 自定义「新对话」点击回调（如总结页接 handleResetChat 重开总结 session）；未传则 fallback 到默认 loadURL(newConversationUrl) 行为
   draggableHeader?: boolean // 是否允许头部拖拽窗口
-  /** 辩论模式下的阵营标签（正方/反方），仅 productMode='debate' 时传入 */
-  sideLabel?: '正方' | '反方'
-  /** 只读历史快照：URL 不匹配/网页打不开时，用本地存的该模型历史回复替代真实页面。reason 表示触发原因。 */
-  readonlySnapshot?: { content: string; reason: 'url_mismatch' | 'load_error' | 'no_snapshot' } | null
-  /** 历史记录里该模型的原始 URL，用于检测 webview 是否仍停在历史会话页。为空则跳过检测。 */
-  expectedUrl?: string
   flat?: boolean // 扁平无边框模式：去除圆角、外边框与阴影，占满整个容器
   onDragStart?: (e: React.PointerEvent<HTMLDivElement>) => void // 开始拖拽窗口的回调
 }
@@ -125,16 +95,6 @@ export interface WebviewCardRef {
   clearInput: () => Promise<{ success: boolean; error?: string }>
   getInputText: () => Promise<{ success: boolean; text?: string; error?: string }>
   uploadFile: (fileData: FileUploadData) => Promise<{ success: boolean; error?: string }>
-  enableDeepResearch: () => Promise<{ success: boolean; error?: string }>
-  disableDeepResearch: () => Promise<{ success: boolean; error?: string }>
-  enableImageGeneration: () => Promise<{ success: boolean; error?: string }>
-  disableImageGeneration: () => Promise<{ success: boolean; error?: string }>
-  /** 提取当前 webview 最新回复中的生图（img/canvas/a[href]/blob→data），返回 src 列表与 wcId */
-  extractGeneratedImages: () => Promise<{ images: Array<{ src: string; mime?: string }>; wcId: number | null; error?: string }>
-  /** 按平台 imageDownload.steps 触发网页内置下载（hover/click），返回 {clicked, wcId}
-   *  dryRun=true 时只校验配置并返回 wcId，不执行点击（用于主进程建 ctx 必须先于点击的时序） */
-  clickDownloadButtons: (dryRun?: boolean) => Promise<{ clicked: number; wcId: number | null; error?: string }>
-  getLatestResponse: () => Promise<string>
   reload: () => void
   resetToInitial: () => Promise<{ success: boolean; error?: string }>
   getCurrentUrl: () => string
@@ -145,12 +105,6 @@ export interface WebviewCardRef {
   resume: () => Promise<{ success: boolean; error?: string }>
   /** 查询是否处于休眠状态 */
   isHibernated: () => boolean
-  /** dev-only：对当前页面跑 messageContainer 探针，返回每候选命中报告 */
-  probeMessageContainer: () => Promise<ProbeReport>
-  /** dev-only：对当前页面跑 researchMode 探针，返回每步命中报告（只读） */
-  probeResearchMode: () => Promise<ResearchProbeReport>
-  /** dev-only：进入检拾模式，鼠标点选平台页元素后返回其 DOM 结构（祖先链 + 子树） */
-  probeDomStructure: (mode: 'pick', opts?: DomProbeOptions) => Promise<DomProbeReport>
 }
 
 /**
@@ -158,13 +112,12 @@ export interface WebviewCardRef {
  * 嵌入 AI 平台的 Web 界面，支持消息发送和响应抓取
  */
 const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
-  ({ id, name, url, logo, enabled, slotIndex, compact, hideHeader, onModelChange, isolated, headerActions, onNewConversation, draggableHeader, flat, onDragStart, readonlySnapshot, expectedUrl, sideLabel }, ref) => {
+  ({ id, name, url, logo, enabled, slotIndex, compact, hideHeader, onModelChange, isolated, headerActions, onNewConversation, draggableHeader, flat, onDragStart }, ref) => {
     const webviewRef = useRef<Electron.WebviewTag>(null)
     const [isLoading, setIsLoading] = useState(true)
     const [isReady, setIsReady] = useState(false)
     const [sendStatus, setSendStatus] = useState<'idle' | 'sending' | 'success' | 'error'>('idle')
     const [loadError, setLoadError] = useState<LoadErrorInfo | null>(null)
-    const [urlMismatch, setUrlMismatch] = useState(false)
     const [canGoBack, setCanGoBack] = useState(false)
     const [canGoForward, setCanGoForward] = useState(false)
     // 跟踪已加载的 URL，避免重复 loadURL
@@ -189,8 +142,6 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
     // 从 store 获取所有模型、状态和切换方法
     const models = useAppStore((state) => state.models)
     const swapModelInSlot = useAppStore((state) => state.swapModelInSlot)
-    const productMode = useAppStore((state) => state.productMode)
-    const setTaskAssignmentSlot = useAppStore((state) => state.setTaskAssignmentSlot)
     const isNewSession = useAppStore((state) => state.isNewSession)
     const textInserted = useAppStore((state) => state.textInserted)
     const activeModels = useAppStore((state) => state.activeModels)
@@ -212,42 +163,6 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
       } catch {
         setCanGoBack(false)
         setCanGoForward(false)
-      }
-    }
-
-    /**
-     * 规范化 URL：只保留 origin + pathname，去掉 query/hash。
-     * 用于和历史记录的 expectedUrl 比较——query/hash 常含无关参数（ref/utm/continued 等），
-     * 直接字符串比较会误判。会话 ID 在 chatgpt/gemini/claude 均在 pathname 中，此规范够用。
-     * ⚠️ 若实测某平台会话 ID 在 query，需在此函数对该平台做特例保留——见计划「阻塞项与后续」。
-     */
-    const normalizeUrl = (raw: string): string => {
-      if (!raw) return ''
-      try {
-        const u = new URL(raw)
-        return u.origin + u.pathname
-      } catch {
-        return raw
-      }
-    }
-
-    // 检测当前 webview URL 是否偏离历史会话页（被重定向到登录页/错误页/别的会话等）。
-    // 仅作提醒信号：SPA 正常的 URL normalize 也可能触发不一致，故不静默切换，只设 urlMismatch 供覆盖层提示。
-    const checkUrlMismatch = (): void => {
-      if (!expectedUrl) {
-        setUrlMismatch(false)
-        return
-      }
-      const webview = webviewRef.current
-      if (!webview) {
-        setUrlMismatch(false)
-        return
-      }
-      try {
-        const currentUrl = webview.getURL() || ''
-        setUrlMismatch(normalizeUrl(currentUrl) !== normalizeUrl(expectedUrl))
-      } catch {
-        setUrlMismatch(false)
       }
     }
 
@@ -285,8 +200,8 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
       }, LOAD_TIMEOUT_MS)
     }
 
-    // 任务分配模式或隔离模式支持选择所有 AI，因此可选列表为全量模型；多 AI 模式下排除自身
-    const availableModels = (productMode === 'task_assignment' || isolated || !!onModelChange) ? models : models.filter(m => m.id !== id)
+    // 隔离模式支持选择所有 AI，因此可选列表为全量模型；多 AI 模式下排除自身
+    const availableModels = (isolated || !!onModelChange) ? models : models.filter(m => m.id !== id)
 
     // 将模型列表转换为下拉菜单选项格式
     const modelOptions: DropdownOption<string>[] = availableModels.map(m => ({
@@ -329,9 +244,6 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
         setIsLoading(false)
         setIsReady(true)
         setLoadError(null)
-        // 不在此处 checkUrlMismatch()：dom-ready 时 SPA 可能仍处于中间重定向 URL，
-        // 此刻比较会先误报「URL 与历史不符」、加载完成后再消失，造成覆盖层闪烁。
-        // 最终判定交给 handleLoadStop（页面稳定、URL 已落定）。
         syncNavigationState()
       }
 
@@ -361,8 +273,6 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
         clearLoadTimers()
         setIsLoading(false)
         syncNavigationState()
-        // 加载结束、URL 已落定，此时做最终的不匹配判定，避免加载中途的中间 URL 误报闪烁。
-        checkUrlMismatch()
       }
 
       const handleLoadFail = (event: Electron.DidFailLoadEvent): void => {
@@ -436,14 +346,10 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
       const handleDidNavigate = (_event: any): void => {
         // 不在这里清空 setLoadError(null)，由 handleDomReady、主动 loadURL 或重试操作负责清空
         syncNavigationState()
-        // 不在此处 checkUrlMismatch()：did-navigate 在重定向链的每一跳都触发，
-        // 中间跳的 URL 与历史 expectedUrl 必然不一致，会触发覆盖层闪烁；
-        // 最终 URL 的判定由 handleLoadStop 负责。
       }
 
       const handleDidNavigateInPage = (_event: any): void => {
         syncNavigationState()
-        checkUrlMismatch()
       }
 
       const handleDidFinishLoad = (): void => {
@@ -731,191 +637,6 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
       },
 
       /**
-       * 启用 Deep Research 模式
-       */
-      enableDeepResearch: async (): Promise<{ success: boolean; error?: string }> => {
-        const webview = webviewRef.current
-        if (!webview || !isReady || !selectors) {
-          return { success: false, error: 'Webview 未就绪' }
-        }
-
-        // 检查是否有 Deep Research 配置
-        if (!selectors.researchMode?.button && !selectors.researchMode?.steps) {
-          return { success: false, error: '此模型不支持 Deep Research' }
-        }
-
-        try {
-          // 传递整个 researchMode 配置
-          const code = generateEnableDeepResearchScript(selectors.researchMode)
-          const result = await webview.executeJavaScript(code)
-          return { success: result.success, error: result.error }
-        } catch (error) {
-          return { success: false, error: String(error) }
-        }
-      },
-
-      disableDeepResearch: async (): Promise<{ success: boolean; error?: string }> => {
-        const webview = webviewRef.current
-        if (!webview || !isReady || !selectors) {
-          return { success: false, error: 'Webview 未就绪' }
-        }
-
-        if (!selectors.researchMode?.cancelSteps) {
-          return { success: false, error: '此模型不支持取消 Deep Research' }
-        }
-
-        try {
-          const code = generateDisableDeepResearchScript(selectors.researchMode)
-          const result = await webview.executeJavaScript(code)
-          return { success: result.success, error: result.error }
-        } catch (error) {
-          return { success: false, error: String(error) }
-        }
-      },
-
-      /**
-       * 启用 AI 生图功能
-       */
-      enableImageGeneration: async (): Promise<{ success: boolean; error?: string }> => {
-        const webview = webviewRef.current
-        if (!webview || !isReady || !selectors) {
-          return { success: false, error: 'Webview 未就绪' }
-        }
-
-        if (!selectors.imageGeneration?.steps) {
-          return { success: false, error: '此模型不支持 AI 生图' }
-        }
-
-        try {
-          const code = generateEnableImageGenerationScript(selectors.imageGeneration)
-          const result = await webview.executeJavaScript(code)
-          return { success: result.success, error: result.error }
-        } catch (error) {
-          return { success: false, error: String(error) }
-        }
-      },
-
-      /**
-       * 禁用 AI 生图功能
-       */
-      disableImageGeneration: async (): Promise<{ success: boolean; error?: string }> => {
-        const webview = webviewRef.current
-        if (!webview || !isReady || !selectors) {
-          return { success: false, error: 'Webview 未就绪' }
-        }
-
-        if (!selectors.imageGeneration?.cancelSteps) {
-          return { success: false, error: '此模型不支持取消 AI 生图' }
-        }
-
-        try {
-          const code = generateDisableImageGenerationScript(selectors.imageGeneration)
-          const result = await webview.executeJavaScript(code)
-          return { success: result.success, error: result.error }
-        } catch (error) {
-          return { success: false, error: String(error) }
-        }
-      },
-
-      /**
-       * 提取当前 webview 最新回复中的生图（img/canvas/a[href]/blob→data），返回 src 列表与 wcId
-       */
-      extractGeneratedImages: async () => {
-        const webview = webviewRef.current
-        if (!webview || !isReady || !selectors) {
-          return { images: [], wcId: null, error: 'Webview 未就绪' }
-        }
-        const wcId = typeof (webview as any).getWebContentsId === 'function' ? (webview as any).getWebContentsId() : null
-        try {
-          const code = generateExtractImagesScript(selectors)
-          const result = await webview.executeJavaScript(code)
-          if (result && result.success) {
-            return { images: result.images || [], wcId }
-          }
-          return { images: [], wcId, error: result?.error || '提取失败' }
-        } catch (error) {
-          return { images: [], wcId, error: String(error) }
-        }
-      },
-
-      /**
-       * 按平台 imageDownload.steps 触发网页内置下载（hover/click），返回 {clicked, wcId}
-       * dryRun=true 时只校验配置并返回 wcId，不执行点击（主进程 ctx 必须先于点击建立）
-       */
-      clickDownloadButtons: async (dryRun = false): Promise<{ clicked: number; wcId: number | null; error?: string }> => {
-        const webview = webviewRef.current
-        if (!webview || !isReady || !selectors) {
-          return { clicked: 0, wcId: null, error: 'Webview 未就绪' }
-        }
-        if (!selectors.imageDownload?.steps?.length) {
-          return { clicked: 0, wcId: null, error: '此模型未配置下载步骤' }
-        }
-        const wcId = typeof (webview as any).getWebContentsId === 'function' ? (webview as any).getWebContentsId() : null
-        if (dryRun) {
-          // 只校验配置 + 拿 wcId，不点击；clicked 用 1 表示"配置就绪可触发"
-          return { clicked: 1, wcId, error: undefined }
-        }
-        try {
-          const code = generateClickDownloadButtonsScript(selectors)
-          const result = await webview.executeJavaScript(code)
-          return { clicked: result?.clicked ?? 0, wcId, error: result?.error }
-        } catch (error) {
-          return { clicked: 0, wcId, error: String(error) }
-        }
-      },
-
-      /**
-       * 获取最新的 AI 回复
-       * 对于 Gemini Canvas 模式，通过点击复制按钮并读取剪贴板获取内容
-       */
-      getLatestResponse: async (): Promise<string> => {
-        const webview = webviewRef.current
-        if (!webview || !isReady || !selectors) {
-          return ''
-        }
-
-        try {
-          // 对于 Gemini，先尝试 Canvas 模式的复制方式（使用真实鼠标点击）
-          if (id === 'gemini') {
-            const canvasContent = await extractGeminiCanvasContent(
-              webview,
-              window.api as any,
-              turndownService
-            )
-            if (canvasContent) {
-              return canvasContent
-            }
-            // Canvas 模式提取失败，回退到普通 DOM 爬取
-          }
-
-          // 对于千问，若报告页已打开（复制按钮可见），优先通过点击复制按钮获取完整报告
-          if (id === 'qwen') {
-            const reportContent = await extractQwenReportContent(
-              webview,
-              window.api as any,
-              turndownService
-            )
-            if (reportContent) {
-              return reportContent
-            }
-            // 报告页未打开或提取失败，回退到普通 DOM 爬取
-          }
-
-          // 普通模式：使用 HTML 转 Markdown
-          const code = generateGetLatestResponseScript(selectors)
-          const content = await webview.executeJavaScript(code)
-          if (typeof content === 'string' && content.trim()) {
-            return content.trim()
-          }
-
-          return ''
-        } catch (error) {
-          console.error('获取回复失败:', error)
-          return ''
-        }
-      },
-
-      /**
        * 重新加载 webview
        */
       reload: (): void => {
@@ -1001,64 +722,6 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
           loadedUrlRef.current = targetUrl // 同步 ref
           setIsLoading(true)
           webviewRef.current.loadURL(targetUrl)
-        }
-      },
-
-      /**
-       * dev-only：对当前页面跑 messageContainer 探针，返回每候选命中报告
-       */
-      probeMessageContainer: async (): Promise<ProbeReport> => {
-        const webview = webviewRef.current
-        if (!webview) {
-          return { ok: false, candidates: [], error: 'Webview ref 为空' }
-        }
-        const list = selectors?.messageContainer ?? []
-        if (list.length === 0) {
-          return { ok: false, candidates: [], error: '该平台无 messageContainer 配置' }
-        }
-        try {
-          const raw = await webview.executeJavaScript(buildProbeScript(list))
-          return parseProbeResult(raw)
-        } catch (error) {
-          return { ok: false, candidates: [], error: `页面未就绪或执行失败: ${String(error)}` }
-        }
-      },
-
-      /**
-       * dev-only：对当前页面跑 researchMode 探针，返回每步命中报告（只读）
-       */
-      probeResearchMode: async (): Promise<ResearchProbeReport> => {
-        const webview = webviewRef.current
-        if (!webview) {
-          return { ok: false, steps: [], error: 'Webview ref 为空' }
-        }
-        const steps = selectors?.researchMode?.steps ?? []
-        if (steps.length === 0) {
-          return { ok: false, steps: [], error: '该平台无 researchMode 配置' }
-        }
-        try {
-          const raw = await webview.executeJavaScript(buildResearchProbeScript(steps))
-          return parseResearchProbeResult(raw)
-        } catch (error) {
-          return { ok: false, steps: [], error: `页面未就绪或执行失败: ${String(error)}` }
-        }
-      },
-
-      /**
-       * dev-only：进入检拾模式，鼠标点选平台页元素后返回其 DOM 结构（祖先链 + 子树）。
-       * 注入 picker 脚本（覆盖层 + 高亮 + click 选中 + Esc/超时取消），单次 executeJavaScript 往返。
-       * mode 参数预留扩展（当前仅 'pick'）。
-       */
-      probeDomStructure: async (_mode: 'pick', opts?: DomProbeOptions): Promise<DomProbeReport> => {
-        const webview = webviewRef.current
-        if (!webview) {
-          return { ok: false, error: 'Webview ref 为空' }
-        }
-        try {
-          const raw = await webview.executeJavaScript(buildPickerScript(opts))
-          return parseDomProbeResult(raw)
-        } catch (error) {
-          return { ok: false, error: `页面未就绪或执行失败: ${String(error)}` }
         }
       },
 
@@ -1234,7 +897,6 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
     const handleRefresh = () => {
       clearLoadTimers()
       setLoadError(null)
-      setUrlMismatch(false)
       setIsLoading(true)
       setElapsedSeconds(0)
       webviewRef.current?.reload()
@@ -1244,7 +906,6 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
     const handleRetry = (): void => {
       clearLoadTimers()
       setLoadError(null)
-      setUrlMismatch(false)
       setIsLoading(true)
       setElapsedSeconds(0)
       isFirstLoadRef.current = true
@@ -1333,8 +994,6 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
                   onChange={(modelId) => {
                     if (onModelChange) {
                       onModelChange(modelId)
-                    } else if (productMode === 'task_assignment') {
-                      setTaskAssignmentSlot(slotIndex, modelId)
                     } else {
                       swapModelInSlot(slotIndex, modelId)
                     }
@@ -1347,23 +1006,10 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
                     <div className="flex items-center gap-2">
                       <img alt={`${name} logo`} className="w-6 h-6" src={logo} />
                       <h2 className="font-semibold text-text-primary">{name}</h2>
-                      {sideLabel && (
-                        <span
-                          className={`text-xs font-bold px-1.5 py-0.5 rounded-md ${
-                            sideLabel === '正方'
-                              ? 'bg-blue-100 text-blue-700'
-                              : 'bg-orange-100 text-orange-700'
-                          }`}
-                        >
-                          {sideLabel}
-                        </span>
-                      )}
                     </div>
                   )}
-                renderOption={(option, isSelected, onSelect) => {
+                renderOption={(option, _isSelected, onSelect) => {
                   const model = models.find(m => m.id === option.value)
-                  const hasDeepResearch = model && DEEP_RESEARCH_SUPPORTED_MODEL_IDS.has(model.id)
-                  const hasImageGen = model && IMAGE_GENERATION_SUPPORTED_MODEL_IDS.has(model.id)
                   return (
                     <button
                       onClick={onSelect}
@@ -1372,24 +1018,6 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
                       <div className="flex items-center gap-3">
                         <img alt={model?.name || option.label} className="w-5 h-5" src={model?.logo || option.logo} />
                         <span className="text-text-primary text-sm">{option.label}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {hasDeepResearch && (
-                          <span
-                            className="material-symbols-outlined text-base text-gray-400 hover:text-gray-600 transition-colors"
-                            title="深度研究"
-                          >
-                            biotech
-                          </span>
-                        )}
-                        {hasImageGen && (
-                          <span
-                            className="material-symbols-outlined text-base text-gray-400 hover:text-gray-600 transition-colors"
-                            title="AI 生图"
-                          >
-                            image
-                          </span>
-                        )}
                       </div>
                     </button>
                   )
@@ -1426,7 +1054,7 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
                 >
                   <span className="material-symbols-outlined text-xl">refresh</span>
                 </button>
-                {selectors?.newConversationUrl && (productMode === 'task_assignment' || onNewConversation) && (
+                {selectors?.newConversationUrl && onNewConversation && (
                   <button
                     type="button"
                     onClick={onNewConversation ?? handleNewConversation}
@@ -1465,50 +1093,7 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
             </div>
           )}
 
-          {(urlMismatch || loadError) && readonlySnapshot && (
-            <div className="absolute inset-0 z-20 bg-app flex flex-col">
-              <div className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-amber-800 text-xs">
-                <span className="material-symbols-outlined" style={{ fontSize: 16 }}>history</span>
-                <span className="font-medium">历史快照模式</span>
-                <span className="text-amber-600">
-                  {loadError
-                    ? '· 页面加载失败'
-                    : readonlySnapshot.reason === 'no_snapshot'
-                      ? '· URL 与历史不符且无本地快照'
-                      : '· URL 与历史记录不符，显示本地历史回复'}
-                </span>
-              </div>
-              {readonlySnapshot.content ? (
-                <div className="flex-1 min-h-0 overflow-auto">
-                  <ModelOutputCard
-                    id={id}
-                    name={name}
-                    logo={logo}
-                    content={readonlySnapshot.content}
-                    selected={true}
-                    onToggle={() => {}}
-                  />
-                </div>
-              ) : (
-                <div className="flex-1 flex items-center justify-center text-text-secondary text-sm">
-                  无该模型的本地历史快照，请刷新页面或重试加载
-                </div>
-              )}
-              {loadError && (
-                <div className="flex justify-center py-2 border-t border-gray-100">
-                  <button
-                    type="button"
-                    onClick={handleRetry}
-                    className="px-4 py-1.5 bg-primary text-white rounded-lg hover:opacity-90 transition-opacity text-sm"
-                  >
-                    重试加载
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {loadError && !readonlySnapshot && (
+          {loadError && (
             <div className="absolute inset-0 flex items-center justify-center bg-app/80 z-10">
               <div className="flex flex-col items-center gap-3 p-6 max-w-sm bg-white rounded-2xl shadow-soft">
                 <span className="material-symbols-outlined text-red-500" style={{ fontSize: 48 }}>
@@ -1527,9 +1112,8 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
             </div>
           )}
 
-          {/* 休眠覆盖层（片段 A，决策 D1）：真卸载页面层后展示，点击唤醒重新 loadURL + 恢复草稿。
-              回溯态(readonlySnapshot)优先显示快照覆盖层，休眠调度器白名单(D3)也会在回溯态跳过休眠，此处 && !readonlySnapshot 为防御性兜底。 */}
-          {isHibernated && !readonlySnapshot && (
+          {/* 休眠覆盖层（片段 A，决策 D1）：真卸载页面层后展示，点击唤醒重新 loadURL + 恢复草稿。 */}
+          {isHibernated && (
             <div className="absolute inset-0 flex items-center justify-center bg-app/90 z-20 backdrop-blur-sm">
               <div className="flex flex-col items-center gap-3 p-6 max-w-xs">
                 <span className="material-symbols-outlined text-text-secondary text-4xl">bedtime</span>
@@ -1562,7 +1146,7 @@ const WebviewCard = forwardRef<WebviewCardRef, WebviewCardProps>(
             id={`webview-${id}`}
             src="about:blank"
             partition="persist:shared"
-            className={`w-full h-full ${((loadError || urlMismatch) && readonlySnapshot) || isHibernated ? 'invisible pointer-events-none' : ''}`}
+            className={`w-full h-full ${isHibernated ? 'invisible pointer-events-none' : ''}`}
             allowpopups
             tabIndex={-1}
           />

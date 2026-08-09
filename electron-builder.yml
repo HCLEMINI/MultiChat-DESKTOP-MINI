@@ -4,10 +4,6 @@ directories:
   output: dist
   buildResources: build
 
-# 原生模块解压配置（monio-napi 等 .node 文件需要从 asar 解压才能加载）
-asarUnpack:
-  - "**/*.node"
-
 # 应用图标配置
 icon: assets/logo.png
 
@@ -23,10 +19,6 @@ files:
   - package.json
   - "!**/*.map"
 
-extraResources:
-  - from: out/cli/index.js
-    to: cli/index.js
-
 # ============ Windows 打包配置 ============
 win:
   target:
@@ -38,11 +30,6 @@ win:
     - target: zip
       arch:
         - x64
-  extraFiles:
-    - from: build/multichat-cli.cmd
-      to: multichat-cli.cmd
-    - from: build/multichat-cli.sh
-      to: multichat-cli.sh
 
 # ============ NSIS 安装包配置 ============
 nsis:
@@ -52,42 +39,9 @@ nsis:
   deleteAppDataOnUninstall: false              # 卸载时不默认删除用户数据（由卸载流程勾选控制）
   createDesktopShortcut: true                  # 创建桌面快捷方式（安装时可选择）
   createStartMenuShortcut: true                # 创建开始菜单快捷方式
-  shortcutName: MultiChat                 # 快捷方式名称
+  shortcutName: MultiChat                      # 快捷方式名称
   displayLanguageSelector: false               # 不显示语言选择
   include: build/installer.nsh
-
-# ============ macOS 打包配置 ============
-mac:
-  target:
-    - target: dmg
-      arch:
-        - x64
-        - arm64
-  category: public.app-category.productivity
-  icon: assets/logo.icns
-  # 验证期明确不签名；进入正式发布阶段时改为 Developer ID + hardenedRuntime + notarization。
-  identity: null
-  hardenedRuntime: false
-  gatekeeperAssess: false
-  entitlements: build/entitlements.mac.plist
-  entitlementsInherit: build/entitlements.mac.plist
-  darkModeSupport: true
-  extraFiles:
-    - from: build/multichat-cli.sh
-      to: multichat-cli.sh
-    - from: build/MACOS_FIRST_OPEN.md
-      to: FIRST_OPEN_ON_MACOS.md
-
-# ============ DMG 配置 ============
-dmg:
-  sign: false
-  contents:
-    - x: 130
-      y: 220
-    - x: 410
-      y: 220
-      type: link
-      path: /Applications
 
 # ============ 便携版配置 ============
 # 注意：便携版的标记文件通过 electron-builder-portable.yml 配置添加
